@@ -39,3 +39,20 @@ cmake --build AdminKit/build
 - Код не подписан, драйверов не ставит.
 - Цифры и поведение зависят от сборки Windows; всё, что здесь написано,
   измерено на конкретной версии и может отличаться на другой.
+
+  curl https://api.melonapi.online/v1/chat/completions \
+  -H "Authorization: Bearer sk-QhsVoTVeltzoh1qLPNRdatHJGtuenXlD2ydvvwuyL6wOWGSr" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Apertus-v1.5-8B",
+    "messages": [{"role": "user", "content": "Привет, Melon!"}]
+  }'
+
+  DeepSeek V4.1 Flash 1214 Free
+
+  GPT 6 Luna Free
+
+  
+GPT 6.3 Astra Free
+
+  
