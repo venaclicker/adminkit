@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "user32.lib")
@@ -66,6 +67,7 @@ static int        g_fadeAlpha = 0;
 static DWORD      g_startTick = 0;
 static int        g_autoSeconds = 0;
 static bool       g_selfTest = false;
+static std::wstring g_shotPath;         // --shot: сохранить кадр в PNG и выйти
 
 static const int  kMaxPin = 24;
 
@@ -264,9 +266,12 @@ static void buildBackdrops()
 // Шрифты держим статиками: FontFamily должен жить, пока живёт Font.
 static FontFamily &familyLight()
 {
+    // Win11 рисует часы Segoe UI Variable Display; на Win10 его нет
+    static FontFamily var(L"Segoe UI Variable Display Light");
     static FontFamily light(L"Segoe UI Light");
     static FontFamily regular(L"Segoe UI");
     static FontFamily fallback(L"Arial");
+    if (var.GetLastStatus() == Ok)     return var;
     if (light.GetLastStatus() == Ok)   return light;
     if (regular.GetLastStatus() == Ok) return regular;
     return fallback;
@@ -307,6 +312,39 @@ static void drawLeft(Graphics &g, const std::wstring &text, Font &font,
 }
 
 // ---------------------------------------------------------------------------
+// снимок кадра в PNG (для самопроверки без глаз)
+// ---------------------------------------------------------------------------
+static int getEncoderClsid(const WCHAR *format, CLSID *clsid)
+{
+    UINT num = 0, size = 0;
+    GetImageEncodersSize(&num, &size);
+    if (size == 0)
+        return -1;
+    std::vector<ImageCodecInfo> codecs(size / sizeof(ImageCodecInfo));
+    GetImageEncoders(num, size, codecs.data());
+    for (UINT i = 0; i < num; ++i)
+    {
+        if (wcscmp(codecs[i].MimeType, format) == 0)
+        {
+            *clsid = codecs[i].Clsid;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void saveShot(HBITMAP hbmp)
+{
+    if (g_shotPath.empty())
+        return;
+    CLSID png{};
+    if (getEncoderClsid(L"image/png", &png) < 0)
+        return;
+    Bitmap wrap(hbmp, nullptr);
+    wrap.Save(g_shotPath.c_str(), &png, nullptr);
+}
+
+// ---------------------------------------------------------------------------
 // локскрин: обои, часы, дата. Никаких подсказок — в Win11 их нет.
 // ---------------------------------------------------------------------------
 static void paintLock(Graphics &g)
@@ -324,7 +362,7 @@ static void paintLock(Graphics &g)
                     date, 128, nullptr);
 
     FontFamily &ffClock = familyLight();
-    const REAL clockSize = (REAL)(g_h * 0.145);
+    const REAL clockSize = (REAL)(g_h * 0.125);
     Font fClock(&ffClock, clockSize, FontStyleRegular, UnitPixel);
 
     const REAL x = (REAL)g_w * 0.065f;
@@ -345,9 +383,28 @@ static void paintLock(Graphics &g)
     }
 
     FontFamily &ffDate = familyRegular();
-    Font fDate(&ffDate, (REAL)(g_h * 0.033f), FontStyleRegular, UnitPixel);
-    drawLeft(g, date, fDate, PointF(x + 4, y + clockSize * 1.02f),
-             Color(235, 255, 255, 255));
+    Font fDate(&ffDate, (REAL)(g_h * 0.024f), FontStyleRegular, UnitPixel);
+    drawLeft(g, date, fDate, PointF(x + 4, y + clockSize * 1.06f),
+             Color(230, 255, 255, 255));
+
+    // в Win11 на самом локскрине в правом нижнем углу тоже есть сеть и батарея
+    {
+        FontFamily &fi = familyIcons();
+        Font fIcons(&fi, (REAL)(g_h * 0.018f), FontStyleRegular, UnitPixel);
+        const wchar_t *glyphs[] = { L"\uE701", L"\uE83F" };
+        const REAL step = (REAL)g_w * 0.020f;
+        REAL px = (REAL)g_w * 0.972f - step;
+        const REAL py = (REAL)g_h * 0.958f;
+        StringFormat cf;
+        cf.SetAlignment(StringAlignmentCenter);
+        cf.SetLineAlignment(StringAlignmentCenter);
+        SolidBrush br(Color(220, 255, 255, 255));
+        for (const wchar_t *gl : glyphs)
+        {
+            g.DrawString(gl, -1, &fIcons, RectF(px - step / 2, py, step, step), &cf, &br);
+            px += step;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -358,8 +415,8 @@ static void paintPin(Graphics &g)
     g.DrawImage(g_bgBlur, 0, 0, g_w, g_h);
 
     const REAL cx = g_w / 2.0f;
-    const REAL top = (REAL)g_h * 0.155f;
-    const REAL av = (REAL)g_h * 0.145f;
+    const REAL top = (REAL)g_h * 0.160f;
+    const REAL av = (REAL)g_h * 0.115f;
 
     // аватар
     {
@@ -397,15 +454,15 @@ static void paintPin(Graphics &g)
 
     {
         FontFamily &ff = familyRegular();
-        Font fName(&ff, (REAL)(g_h * 0.030f), FontStyleRegular, UnitPixel);
+        Font fName(&ff, (REAL)(g_h * 0.024f), FontStyleRegular, UnitPixel);
         drawCentered(g, g_user, fName,
-                     RectF(0, y, (REAL)g_w, (REAL)g_h * 0.045f),
+                     RectF(0, y, (REAL)g_w, (REAL)g_h * 0.038f),
                      Color(255, 255, 255, 255));
-        y += (REAL)g_h * 0.055f;
+        y += (REAL)g_h * 0.046f;
 
         // поле PIN
-        const REAL boxW = g_w * 0.215f;
-        const REAL boxH = g_h * 0.056f;
+        const REAL boxW = g_w * 0.177f;
+        const REAL boxH = g_h * 0.037f;
         const REAL shakeX = g_shake > 0 ? (REAL)(sin(g_shake * 0.8) * 10.0) : 0.0f;
         const REAL r = boxH / 2;
 
@@ -424,8 +481,8 @@ static void paintPin(Graphics &g)
 
         if (g_typed.empty() && !g_error)
         {
-            Font fPh(&ff, (REAL)(g_h * 0.024f), FontStyleRegular, UnitPixel);
-            drawLeft(g, L"PIN", fPh, PointF(cx - boxW / 2 + 22, y + boxH * 0.26f),
+            Font fPh(&ff, (REAL)(g_h * 0.019f), FontStyleRegular, UnitPixel);
+            drawLeft(g, L"PIN", fPh, PointF(cx - boxW / 2 + 16, y + boxH * 0.24f),
                      Color(150, 255, 255, 255));
         }
         else
@@ -446,7 +503,22 @@ static void paintPin(Graphics &g)
 
         y += boxH + (REAL)g_h * 0.018f;
 
-        Font fSmall(&ff, (REAL)(g_h * 0.020f), FontStyleRegular, UnitPixel);
+        // справа от поля — кнопка подтверждения (стрелка), как в Win11
+        {
+            const REAL btn = boxH * 1.05f;
+            const REAL bx = cx + boxW / 2 + (REAL)g_w * 0.012f;
+            Pen ring(Color(150, 255, 255, 255), 1.4f);
+            g.DrawEllipse(&ring, bx, y - boxH - (REAL)g_h * 0.018f + (boxH - btn) / 2,
+                          btn, btn);
+            FontFamily &fi = familyIcons();
+            Font fArrow(&fi, (REAL)(btn * 0.42f), FontStyleRegular, UnitPixel);
+            drawCentered(g, L"\uE72A", fArrow,
+                         RectF(bx, y - boxH - (REAL)g_h * 0.018f + (boxH - btn) / 2,
+                               btn, btn),
+                         Color(220, 255, 255, 255));
+        }
+
+        Font fSmall(&ff, (REAL)(g_h * 0.017f), FontStyleRegular, UnitPixel);
         if (g_error)
         {
             drawCentered(g, L"Введён неверный PIN-код. Повторите попытку.", fSmall,
@@ -463,12 +535,12 @@ static void paintPin(Graphics &g)
     // нижний правый угол: сеть, звук, питание, спец. возможности
     {
         FontFamily &fi = familyIcons();
-        Font fIcons(&fi, (REAL)(g_h * 0.026f), FontStyleRegular, UnitPixel);
+        Font fIcons(&fi, (REAL)(g_h * 0.019f), FontStyleRegular, UnitPixel);
 
         const wchar_t *glyphs[] = { L"\uE701", L"\uE767", L"\uE7E8", L"\uE776" };
-        const REAL step = (REAL)g_w * 0.022f;
-        REAL px = (REAL)g_w * 0.965f - step * 3;
-        const REAL py = (REAL)g_h * 0.945f;
+        const REAL step = (REAL)g_w * 0.019f;
+        REAL px = (REAL)g_w * 0.972f - step * 3;
+        const REAL py = (REAL)g_h * 0.958f;
         StringFormat cf;
         cf.SetAlignment(StringAlignmentCenter);
         cf.SetLineAlignment(StringAlignmentCenter);
@@ -556,6 +628,12 @@ static void paint()
     }
 
     BitBlt(hdc, 0, 0, g_w, g_h, mem, 0, 0, SRCCOPY);
+    if (!g_shotPath.empty())
+    {
+        saveShot(bmp);
+        g_shotPath.clear();
+        PostQuitMessage(0);
+    }
     SelectObject(mem, old);
     DeleteObject(bmp);
     DeleteDC(mem);
@@ -786,6 +864,15 @@ static void parseArgs()
         else if (a == L"--seconds") { std::wstring v; next(v); g_autoSeconds = _wtoi(v.c_str()); }
         else if (a == L"--blur")    { std::wstring v; next(v); g_blurRadius = _wtoi(v.c_str()); }
         else if (a == L"--selftest"){ g_selfTest = true; }
+        else if (a == L"--shot")    { next(g_shotPath); }
+        // --shot-pin: снимок сразу экрана входа, без ожидания клика
+        else if (a == L"--shot-pin")
+        {
+            next(g_shotPath);
+            g_screen = SCR_PIN;
+            if (!g_expected.empty())
+                g_typed = g_expected.substr(0, g_expected.size() > 2 ? 3 : g_expected.size());
+        }
     }
     LocalFree(argv);
 }

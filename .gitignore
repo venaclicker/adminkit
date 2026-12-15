@@ -52,3 +52,8 @@ keylog-*.txt
 /r?.txt
 /t?.txt
 /z?.txt
+
+# скриншоты и временные хелперы fakelock
+*.png
+keys.cs
+
