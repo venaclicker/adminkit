@@ -43,6 +43,7 @@ desktop.ini
 *.out
 AdminKit/spool/
 /build/
+/release/
 klog.txt
 keylog-*.txt
 
