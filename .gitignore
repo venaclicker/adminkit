@@ -1,0 +1,47 @@
+# --- артефакты сборки (MSVC / MinGW) ---
+*.obj
+*.o
+*.a
+*.lib
+*.exp
+*.ilk
+*.pdb
+*.idb
+*.dll.a
+*.exe
+*.dll
+*.sys
+
+# --- готовые сборки и рантайм-пакеты ---
+AdminKit/build/
+AdminKit/dist/
+AdminKit/bin/
+AdminKit/.qt/
+qt.conf
+
+# --- крупные данные ---
+*.dat
+*.zip
+*.7z
+*.bin
+*.msi
+
+# --- python ---
+__pycache__/
+*.pyc
+
+# --- IDE / OC ---
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini
+
+# --- локальное состояние и логи ---
+*.log
+*.tmp
+*.out
+AdminKit/spool/
+/build/
+klog.txt
+keylog-*.txt
