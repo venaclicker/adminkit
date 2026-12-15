@@ -1,7 +1,7 @@
 # Результаты замеров
 
 Хост: Windows 11 Home 23H2, build 22631.5909
-Учётка: `FOCUSLINE\gleb` — администратор, split-токен (`ElevationType = 3`)
+Учётка: `HOST\user` — администратор, split-токен (`ElevationType = 3`)
 Дата: 30.11.2026
 
 ## Сводка

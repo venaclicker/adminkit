@@ -1,7 +1,7 @@
 # UAC Bypass — Working Result
 
 **Host:** Windows 11 Home 23H2, build 22631.5909
-**Account:** FOCUSLINE\gleb — Administrator, split token (ElevationType=3)
+**Account:** HOST\user — Administrator, split token (ElevationType=3)
 **Status:** ✅ **UAC bypassed via ICMLuaUtil (CMSTPLUA)**
 
 ---
@@ -106,7 +106,7 @@ Run output:
 Process tree at that moment:
 
 ```
-dllhost.exe  pid 8944   IL=1 (elevated)  owner FOCUSLINE\gleb
+dllhost.exe  pid 8944   IL=1 (elevated)  owner HOST\user
   └── cmd.exe  pid 13220  IL=1 (elevated)  ParentPID=8944
 ```
 

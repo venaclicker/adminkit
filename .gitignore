@@ -45,3 +45,9 @@ AdminKit/spool/
 /build/
 klog.txt
 keylog-*.txt
+
+# сырые дампы whoami с SID и почтой — в публичный репозиторий не идут
+/a?.txt
+/r?.txt
+/t?.txt
+/z?.txt
