@@ -119,17 +119,72 @@ static std::wstring findBackdrop()
     return std::wstring();
 }
 
-// Аватар: сначала пользовательские картинки профиля, потом общий силуэт.
+// Аватар: сначала реестр (там настоящая картинка учётки), потом профиль.
+static Bitmap *loadImageFile(const std::wstring &path)
+{
+    Image *img = Image::FromFile(path.c_str());
+    if (!img || img->GetLastStatus() != Ok)
+    {
+        delete img;
+        return nullptr;
+    }
+    Bitmap *b = new Bitmap((int)img->GetWidth(), (int)img->GetHeight(),
+                           PixelFormat32bppPARGB);
+    {
+        Graphics g(b);
+        g.DrawImage(img, 0, 0, (int)img->GetWidth(), (int)img->GetHeight());
+    }
+    delete img;
+    return b;
+}
+
 static Bitmap *findAvatar()
 {
+    // 1) HKLM\...\AccountPicture\Users\<SID>\Image192 — реальный снимок учётки
+    {
+        HKEY root = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users",
+                          0, KEY_READ, &root) == ERROR_SUCCESS)
+        {
+            wchar_t sid[256] = L"";
+            DWORD sidLen = sizeof(sid);
+            FILETIME ft{};
+            // берём первый подраздел — на домашней машине он один
+            if (RegEnumKeyExW(root, 0, sid, &sidLen, nullptr, nullptr, nullptr, &ft)
+                == ERROR_SUCCESS)
+            {
+                HKEY sub = nullptr;
+                if (RegOpenKeyExW(root, sid, 0, KEY_READ, &sub) == ERROR_SUCCESS)
+                {
+                    wchar_t path[MAX_PATH] = L"";
+                    DWORD bytes = sizeof(path);
+                    if (RegQueryValueExW(sub, L"Image192", nullptr, nullptr,
+                                         reinterpret_cast<LPBYTE>(path), &bytes)
+                            == ERROR_SUCCESS && path[0])
+                    {
+                        Bitmap *b = loadImageFile(path);
+                        if (b)
+                        {
+                            RegCloseKey(sub);
+                            RegCloseKey(root);
+                            return b;
+                        }
+                    }
+                    RegCloseKey(sub);
+                }
+            }
+            RegCloseKey(root);
+        }
+    }
+
+    // 2) файлы в профиле (старое расположение)
     wchar_t buf[MAX_PATH] = L"";
     if (GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH))
     {
         const std::wstring dir = std::wstring(buf) + L"\\Microsoft\\Windows\\AccountPictures";
         WIN32_FIND_DATAW fd{};
         HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-        std::wstring best;
-        ULONGLONG bestTime = 0;
         if (h != INVALID_HANDLE_VALUE)
         {
             do
@@ -142,32 +197,14 @@ static Bitmap *findAvatar()
                 const std::wstring ext = name.substr(name.size() - 4);
                 if (_wcsicmp(ext.c_str(), L".png") != 0 && _wcsicmp(ext.c_str(), L".jpg") != 0)
                     continue;
-                const std::wstring full = dir + L"\\" + name;
-                WIN32_FILE_ATTRIBUTE_DATA fa{};
-                if (GetFileAttributesExW(full.c_str(), GetFileExInfoStandard, &fa))
+                Bitmap *b = loadImageFile(dir + L"\\" + name);
+                if (b)
                 {
-                    const ULONGLONG t = ((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime << 32) |
-                                        fa.ftLastWriteTime.dwLowDateTime;
-                    if (t > bestTime) { bestTime = t; best = full; }
+                    FindClose(h);
+                    return b;
                 }
             } while (FindNextFileW(h, &fd));
             FindClose(h);
-        }
-        if (!best.empty())
-        {
-            Image *img = Image::FromFile(best.c_str());
-            if (img && img->GetLastStatus() == Ok)
-            {
-                Bitmap *b = new Bitmap((int)img->GetWidth(), (int)img->GetHeight(),
-                                       PixelFormat32bppPARGB);
-                {
-                    Graphics g(b);
-                    g.DrawImage(img, 0, 0, (int)img->GetWidth(), (int)img->GetHeight());
-                }
-                delete img;
-                return b;
-            }
-            delete img;
         }
     }
     return nullptr;
@@ -216,8 +253,8 @@ static Bitmap *makeBlur(Bitmap *src, int radius)
     g.DrawImage(&tmpSmall, Rect(0, 0, sw, sh));
     g.SetCompositingMode(CompositingModeSourceOver);
 
-    // затемнение как на экране входа
-    SolidBrush dim(Color(112, 0, 0, 0));
+    // затемнение как на экране входа (в эталоне ~72% яркости локскрина)
+    SolidBrush dim(Color(45, 0, 0, 0));
     g.FillRectangle(&dim, 0, 0, sw, sh);
 
     // мягкая виньетка по краям
@@ -227,7 +264,7 @@ static Bitmap *makeBlur(Bitmap *src, int radius)
                         (REAL)sw * 1.3f, (REAL)sh * 1.3f);
         PathGradientBrush vig(&path);
         vig.SetCenterColor(Color(0, 0, 0, 0));
-        Color surround[] = { Color(90, 0, 0, 0) };
+        Color surround[] = { Color(55, 0, 0, 0) };
         int cnt = 1;
         vig.SetSurroundColors(surround, &cnt);
         g.FillRectangle(&vig, 0, 0, sw, sh);
@@ -358,50 +395,56 @@ static void paintLock(Graphics &g)
     swprintf_s(clock, L"%02d:%02d", st.wHour, st.wMinute);
 
     wchar_t date[128] = L"";
-    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_LONGDATE, &st, L"dddd, d MMMM",
+    // DATE_LONGDATE вместе со своим форматом даёт ERROR_INVALID_FLAGS (1004),
+    // поэтому флаги — 0, а формат задаётся строкой.
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &st, L"dddd, d MMMM",
                     date, 128, nullptr);
 
+    // В Windows 11 часы по центру сверху (Win10 был слева внизу).
+    StringFormat cf;
+    cf.SetAlignment(StringAlignmentCenter);
+    cf.SetLineAlignment(StringAlignmentNear);
+
     FontFamily &ffClock = familyLight();
-    const REAL clockSize = (REAL)(g_h * 0.125);
-    Font fClock(&ffClock, clockSize, FontStyleRegular, UnitPixel);
-
-    const REAL x = (REAL)g_w * 0.065f;
-    const REAL y = (REAL)g_h * 0.545f;
-
-    StringFormat fmt;
-    fmt.SetAlignment(StringAlignmentNear);
-    fmt.SetLineAlignment(StringAlignmentNear);
+    const REAL clockEm = (REAL)g_h * 0.128f;
+    Font fClock(&ffClock, clockEm, FontStyleRegular, UnitPixel);
+    const REAL clockY = (REAL)g_h * 0.142f;
 
     {
-        SolidBrush shadow(Color(70, 0, 0, 0));
-        RectF box(x + 2, y + 3, (REAL)g_w, clockSize * 1.2f);
-        g.DrawString(clock, -1, &fClock, box, &fmt, &shadow);
-
+        SolidBrush shadow(Color(80, 0, 0, 0));
+        g.DrawString(clock, -1, &fClock,
+                     RectF(2, clockY + 3, (REAL)g_w, clockEm * 1.2f), &cf, &shadow);
         SolidBrush white(Color(255, 255, 255, 255));
-        RectF box2(x, y, (REAL)g_w, clockSize * 1.2f);
-        g.DrawString(clock, -1, &fClock, box2, &fmt, &white);
+        g.DrawString(clock, -1, &fClock,
+                     RectF(0, clockY, (REAL)g_w, clockEm * 1.2f), &cf, &white);
     }
 
     FontFamily &ffDate = familyRegular();
-    Font fDate(&ffDate, (REAL)(g_h * 0.024f), FontStyleRegular, UnitPixel);
-    drawLeft(g, date, fDate, PointF(x + 4, y + clockSize * 1.06f),
-             Color(230, 255, 255, 255));
+    const REAL dateEm = (REAL)g_h * 0.026f;
+    Font fDate(&ffDate, dateEm, FontStyleRegular, UnitPixel);
+    {
+        SolidBrush whiteDim(Color(235, 255, 255, 255));
+        g.DrawString(date, -1, &fDate,
+                     RectF(0, (REAL)g_h * 0.320f, (REAL)g_w, dateEm * 1.5f),
+                     &cf, &whiteDim);
+    }
 
     // в Win11 на самом локскрине в правом нижнем углу тоже есть сеть и батарея
     {
         FontFamily &fi = familyIcons();
-        Font fIcons(&fi, (REAL)(g_h * 0.018f), FontStyleRegular, UnitPixel);
+        Font fIcons(&fi, (REAL)(g_h * 0.022f), FontStyleRegular, UnitPixel);
         const wchar_t *glyphs[] = { L"\uE701", L"\uE83F" };
-        const REAL step = (REAL)g_w * 0.020f;
-        REAL px = (REAL)g_w * 0.972f - step;
-        const REAL py = (REAL)g_h * 0.958f;
-        StringFormat cf;
-        cf.SetAlignment(StringAlignmentCenter);
-        cf.SetLineAlignment(StringAlignmentCenter);
-        SolidBrush br(Color(220, 255, 255, 255));
+        const REAL step = (REAL)g_w * 0.029f;
+        REAL px = (REAL)g_w * 0.925f;
+        StringFormat cfI;
+        cfI.SetAlignment(StringAlignmentCenter);
+        cfI.SetLineAlignment(StringAlignmentCenter);
+        SolidBrush br(Color(235, 255, 255, 255));
         for (const wchar_t *gl : glyphs)
         {
-            g.DrawString(gl, -1, &fIcons, RectF(px - step / 2, py, step, step), &cf, &br);
+            g.DrawString(gl, -1, &fIcons,
+                         RectF(px - step / 2, (REAL)g_h * 0.930f, step, g_h * 0.026f),
+                         &cfI, &br);
             px += step;
         }
     }
@@ -415,8 +458,9 @@ static void paintPin(Graphics &g)
     g.DrawImage(g_bgBlur, 0, 0, g_w, g_h);
 
     const REAL cx = g_w / 2.0f;
-    const REAL top = (REAL)g_h * 0.160f;
-    const REAL av = (REAL)g_h * 0.115f;
+    // метрики сняты с настоящего экрана входа Win11 (эталон 515x388)
+    const REAL av = (REAL)g_h * 0.247f;      // диаметр аватара ~24.7% высоты (эталон)
+    const REAL top = (REAL)g_h * 0.204f;     // верх аватара ~20.4%
 
     // аватар
     {
@@ -426,7 +470,6 @@ static void paintPin(Graphics &g)
 
         if (g_avatar)
         {
-            // заполнить круг по центру, обрезав лишнее
             const REAL iw = (REAL)g_avatar->GetWidth();
             const REAL ih = (REAL)g_avatar->GetHeight();
             const REAL k = iw > ih ? av / ih : av / iw;
@@ -446,108 +489,114 @@ static void paintPin(Graphics &g)
         }
         g.ResetClip();
 
-        Pen ring(Color(120, 255, 255, 255), 1.5f);
+        Pen ring(Color(110, 255, 255, 255), 1.5f);
         g.DrawEllipse(&ring, cx - av / 2, top, av, av);
     }
 
-    REAL y = top + av + (REAL)g_h * 0.028f;
-
     {
         FontFamily &ff = familyRegular();
-        Font fName(&ff, (REAL)(g_h * 0.024f), FontStyleRegular, UnitPixel);
-        drawCentered(g, g_user, fName,
-                     RectF(0, y, (REAL)g_w, (REAL)g_h * 0.038f),
-                     Color(255, 255, 255, 255));
-        y += (REAL)g_h * 0.046f;
 
-        // поле PIN
-        const REAL boxW = g_w * 0.177f;
-        const REAL boxH = g_h * 0.037f;
+        // имя под аватаром: верх глифов ~48.2% высоты
+        {
+            const REAL nameEm = (REAL)g_h * 0.038f;
+            Font fName(&ff, nameEm, FontStyleRegular, UnitPixel);
+            StringFormat cfN;
+            cfN.SetAlignment(StringAlignmentCenter);
+            cfN.SetLineAlignment(StringAlignmentNear);
+            SolidBrush white(Color(255, 255, 255, 255));
+            g.DrawString(g_user.c_str(), -1, &fName,
+                         RectF(0, (REAL)g_h * 0.469f, (REAL)g_w, nameEm * 1.3f),
+                         &cfN, &white);
+        }
+
+        // поле PIN: 31% ширины, 7.2% высоты, сверху ~55.4%
+        const REAL boxW = g_w * 0.310f;
+        const REAL boxH = (REAL)g_h * 0.072f;
+        const REAL boxY = (REAL)g_h * 0.554f;
         const REAL shakeX = g_shake > 0 ? (REAL)(sin(g_shake * 0.8) * 10.0) : 0.0f;
-        const REAL r = boxH / 2;
+        const REAL r = (REAL)g_h * 0.012f;
 
         GraphicsPath path;
-        path.AddArc(cx - boxW / 2 + shakeX, y, r, r, 180, 90);
-        path.AddArc(cx + boxW / 2 - r + shakeX, y, r, r, 270, 90);
-        path.AddArc(cx + boxW / 2 - r + shakeX, y + boxH - r, r, r, 0, 90);
-        path.AddArc(cx - boxW / 2 + shakeX, y + boxH - r, r, r, 90, 90);
+        path.AddArc(cx - boxW / 2 + shakeX, boxY, r, r, 180, 90);
+        path.AddArc(cx + boxW / 2 - r + shakeX, boxY, r, r, 270, 90);
+        path.AddArc(cx + boxW / 2 - r + shakeX, boxY + boxH - r, r, r, 0, 90);
+        path.AddArc(cx - boxW / 2 + shakeX, boxY + boxH - r, r, r, 90, 90);
         path.CloseFigure();
 
-        SolidBrush fill(Color(g_error ? 46 : 40, 255, 255, 255));
+        SolidBrush fill(Color(70, 0, 0, 0));
         g.FillPath(&fill, &path);
-        Pen border(g_error ? Color(230, 232, 120, 120) : Color(170, 255, 255, 255),
-                   1.6f);
+        Pen border(g_error ? Color(230, 232, 120, 120) : Color(160, 255, 255, 255), 1.4f);
         g.DrawPath(&border, &path);
 
         if (g_typed.empty() && !g_error)
         {
-            Font fPh(&ff, (REAL)(g_h * 0.019f), FontStyleRegular, UnitPixel);
-            drawLeft(g, L"PIN", fPh, PointF(cx - boxW / 2 + 16, y + boxH * 0.24f),
-                     Color(150, 255, 255, 255));
+            Font fPh(&ff, (REAL)(g_h * 0.032f), FontStyleRegular, UnitPixel);
+            drawLeft(g, L"PIN", fPh,
+                     PointF(cx - boxW / 2 + (REAL)g_w * 0.016f, boxY + boxH * 0.20f),
+                     Color(170, 255, 255, 255));
         }
         else
         {
-            const REAL dotR = boxH * 0.11f;
-            const REAL gap = boxH * 0.36f;
+            const REAL dotR = boxH * 0.10f;
+            const REAL gap = boxH * 0.34f;
             const int n = (int)g_typed.size();
             const REAL total = (n > 1) ? (n - 1) * gap : 0;
             REAL px = cx - total / 2 + shakeX;
-            const REAL py = y + boxH / 2;
+            const REAL py = boxY + boxH / 2;
             SolidBrush dot(Color(255, 255, 255, 255));
             for (int i = 0; i < n; ++i)
             {
                 g.FillEllipse(&dot, px - dotR, py - dotR, dotR * 2, dotR * 2);
                 px += gap;
             }
-        }
 
-        y += boxH + (REAL)g_h * 0.018f;
-
-        // справа от поля — кнопка подтверждения (стрелка), как в Win11
-        {
-            const REAL btn = boxH * 1.05f;
-            const REAL bx = cx + boxW / 2 + (REAL)g_w * 0.012f;
-            Pen ring(Color(150, 255, 255, 255), 1.4f);
-            g.DrawEllipse(&ring, bx, y - boxH - (REAL)g_h * 0.018f + (boxH - btn) / 2,
-                          btn, btn);
+            // стрелка «войти» внутри поля, справа — как в Win11 при вводе
             FontFamily &fi = familyIcons();
-            Font fArrow(&fi, (REAL)(btn * 0.42f), FontStyleRegular, UnitPixel);
-            drawCentered(g, L"\uE72A", fArrow,
-                         RectF(bx, y - boxH - (REAL)g_h * 0.018f + (boxH - btn) / 2,
-                               btn, btn),
-                         Color(220, 255, 255, 255));
+            Font fArrow(&fi, boxH * 0.44f, FontStyleRegular, UnitPixel);
+            StringFormat ca;
+            ca.SetAlignment(StringAlignmentCenter);
+            ca.SetLineAlignment(StringAlignmentCenter);
+            SolidBrush ab(Color(235, 255, 255, 255));
+            g.DrawString(L"\uE72A", -1, &fArrow,
+                         RectF(cx + boxW / 2 - boxH * 0.9f, boxY, boxH * 0.9f, boxH),
+                         &ca, &ab);
         }
 
-        Font fSmall(&ff, (REAL)(g_h * 0.017f), FontStyleRegular, UnitPixel);
+        // ссылки под полем: «Забыли PIN-код?» ~64.7%, «Параметры входа» ~71.5%
+        Font fSmall(&ff, (REAL)(g_h * 0.022f), FontStyleRegular, UnitPixel);
+        REAL ly = (REAL)g_h * 0.622f;
         if (g_error)
         {
             drawCentered(g, L"Введён неверный PIN-код. Повторите попытку.", fSmall,
-                         RectF(0, y, (REAL)g_w, (REAL)g_h * 0.04f),
+                         RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
                          Color(255, 255, 176, 176));
-            y += (REAL)g_h * 0.042f;
+            ly += (REAL)g_h * 0.050f;
         }
-
+        drawCentered(g, L"Забыли PIN-код?", fSmall,
+                     RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
+                     Color(220, 255, 255, 255));
+        ly += (REAL)g_h * 0.066f;
         drawCentered(g, L"Параметры входа", fSmall,
-                     RectF(0, y, (REAL)g_w, (REAL)g_h * 0.04f),
-                     Color(180, 255, 255, 255));
+                     RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
+                     Color(220, 255, 255, 255));
     }
 
-    // нижний правый угол: сеть, звук, питание, спец. возможности
+    // нижний правый угол: сеть, спец. возможности, питание
     {
         FontFamily &fi = familyIcons();
-        Font fIcons(&fi, (REAL)(g_h * 0.019f), FontStyleRegular, UnitPixel);
-
-        const wchar_t *glyphs[] = { L"\uE701", L"\uE767", L"\uE7E8", L"\uE776" };
-        const REAL step = (REAL)g_w * 0.019f;
-        REAL px = (REAL)g_w * 0.972f - step * 3;
-        const REAL py = (REAL)g_h * 0.958f;
+        Font fIcons(&fi, (REAL)(g_h * 0.022f), FontStyleRegular, UnitPixel);
+        const wchar_t *glyphs[] = { L"\uE701", L"\uE776", L"\uE7E8" };
+        const REAL step = (REAL)g_w * 0.041f;
+        REAL px = (REAL)g_w * 0.872f;
         StringFormat cf;
         cf.SetAlignment(StringAlignmentCenter);
         cf.SetLineAlignment(StringAlignmentCenter);
-        SolidBrush br(Color(215, 255, 255, 255));
+        SolidBrush br(Color(230, 255, 255, 255));
         for (const wchar_t *gl : glyphs)
         {
-            g.DrawString(gl, -1, &fIcons, RectF(px - step / 2, py, step, step), &cf, &br);
+            g.DrawString(gl, -1, &fIcons,
+                         RectF(px - step / 2, (REAL)g_h * 0.929f, step, g_h * 0.030f),
+                         &cf, &br);
             px += step;
         }
     }
