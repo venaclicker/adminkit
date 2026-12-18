@@ -7,7 +7,7 @@ if errorlevel 1 (
 )
 cd /d "%~dp0"
 cl /nologo /std:c++20 /EHsc /O2 /MT /DUNICODE /D_UNICODE /W3 ^
-   fakelock.cpp ^
+   fakelock.cpp dwtext.cpp ^
    /Fe:fakelock.exe ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO
 if errorlevel 1 (

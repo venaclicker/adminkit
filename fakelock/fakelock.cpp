@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include "dwtext.h"
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "user32.lib")
@@ -381,6 +382,19 @@ static void saveShot(HBITMAP hbmp)
     wrap.Save(g_shotPath.c_str(), &png, nullptr);
 }
 
+static HDC g_hdc = nullptr;      // HDC памяти текущего кадра (для DirectWrite)
+
+// Тексты через DirectWrite. false — DirectWrite недоступен, рисуем GDI+.
+static bool dwText(const std::wstring &s, float x, float y, float w, float h,
+                   float emPx, int weight, dw::Kind kind, dw::HAlign ha, dw::VAlign va,
+                   int r, int g, int b, int a = 255)
+{
+    if (!g_hdc)
+        return false;
+    return dw::text(g_hdc, s, x, y, w, h, emPx, weight, kind, ha, va,
+                    (BYTE)r, (BYTE)g, (BYTE)b, (BYTE)a);
+}
+
 // ---------------------------------------------------------------------------
 // локскрин: обои, часы, дата. Никаких подсказок — в Win11 их нет.
 // ---------------------------------------------------------------------------
@@ -401,28 +415,35 @@ static void paintLock(Graphics &g)
                     date, 128, nullptr);
 
     // В Windows 11 часы по центру сверху (Win10 был слева внизу).
-    StringFormat cf;
-    cf.SetAlignment(StringAlignmentCenter);
-    cf.SetLineAlignment(StringAlignmentNear);
+    const float clockEm = (float)g_h * 0.128f;
+    const float clockY = (float)g_h * 0.142f;
 
-    FontFamily &ffClock = familyLight();
-    const REAL clockEm = (REAL)g_h * 0.128f;
-    Font fClock(&ffClock, clockEm, FontStyleRegular, UnitPixel);
-    const REAL clockY = (REAL)g_h * 0.142f;
-
+    bool ok = dwText(clock, 2.0f, clockY + 3.0f, (float)g_w, clockEm * 1.2f,
+                     clockEm, 300, dw::Text, dw::Center, dw::Top, 0, 0, 0, 90);
+    ok = dwText(clock, 0.0f, clockY, (float)g_w, clockEm * 1.2f,
+                clockEm, 300, dw::Text, dw::Center, dw::Top, 255, 255, 255, 255) || ok;
+    if (!ok)
     {
-        SolidBrush shadow(Color(80, 0, 0, 0));
-        g.DrawString(clock, -1, &fClock,
-                     RectF(2, clockY + 3, (REAL)g_w, clockEm * 1.2f), &cf, &shadow);
+        // запасной путь GDI+ — если DirectWrite недоступен
+        StringFormat cf;
+        cf.SetAlignment(StringAlignmentCenter);
+        cf.SetLineAlignment(StringAlignmentNear);
+        FontFamily &ffClock = familyLight();
+        Font fClock(&ffClock, (REAL)clockEm, FontStyleRegular, UnitPixel);
         SolidBrush white(Color(255, 255, 255, 255));
         g.DrawString(clock, -1, &fClock,
                      RectF(0, clockY, (REAL)g_w, clockEm * 1.2f), &cf, &white);
     }
 
-    FontFamily &ffDate = familyRegular();
-    const REAL dateEm = (REAL)g_h * 0.026f;
-    Font fDate(&ffDate, dateEm, FontStyleRegular, UnitPixel);
+    const float dateEm = (float)g_h * 0.026f;
+    if (!dwText(date, 0.0f, (float)g_h * 0.320f, (float)g_w, dateEm * 1.5f,
+                dateEm, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 235))
     {
+        StringFormat cf;
+        cf.SetAlignment(StringAlignmentCenter);
+        cf.SetLineAlignment(StringAlignmentNear);
+        FontFamily &ffDate = familyRegular();
+        Font fDate(&ffDate, (REAL)dateEm, FontStyleRegular, UnitPixel);
         SolidBrush whiteDim(Color(235, 255, 255, 255));
         g.DrawString(date, -1, &fDate,
                      RectF(0, (REAL)g_h * 0.320f, (REAL)g_w, dateEm * 1.5f),
@@ -431,21 +452,34 @@ static void paintLock(Graphics &g)
 
     // в Win11 на самом локскрине в правом нижнем углу тоже есть сеть и батарея
     {
-        FontFamily &fi = familyIcons();
-        Font fIcons(&fi, (REAL)(g_h * 0.022f), FontStyleRegular, UnitPixel);
         const wchar_t *glyphs[] = { L"\uE701", L"\uE83F" };
-        const REAL step = (REAL)g_w * 0.029f;
-        REAL px = (REAL)g_w * 0.925f;
-        StringFormat cfI;
-        cfI.SetAlignment(StringAlignmentCenter);
-        cfI.SetLineAlignment(StringAlignmentCenter);
-        SolidBrush br(Color(235, 255, 255, 255));
+        const float step = (float)g_w * 0.029f;
+        float px = (float)g_w * 0.925f;
+        const float iconEm = (float)g_h * 0.022f;
+        bool drew = true;
         for (const wchar_t *gl : glyphs)
         {
-            g.DrawString(gl, -1, &fIcons,
-                         RectF(px - step / 2, (REAL)g_h * 0.930f, step, g_h * 0.026f),
-                         &cfI, &br);
+            drew = dwText(gl, px - step / 2, (float)g_h * 0.930f, step, (float)g_h * 0.026f,
+                          iconEm, 400, dw::Icon, dw::Center, dw::Middle, 255, 255, 255, 235) && drew;
             px += step;
+        }
+        if (!drew)
+        {
+            FontFamily &fi = familyIcons();
+            Font fIcons(&fi, (REAL)iconEm, FontStyleRegular, UnitPixel);
+            const REAL stp = (REAL)step;
+            REAL qx = (REAL)g_w * 0.925f;
+            StringFormat cfI;
+            cfI.SetAlignment(StringAlignmentCenter);
+            cfI.SetLineAlignment(StringAlignmentCenter);
+            SolidBrush br(Color(235, 255, 255, 255));
+            for (const wchar_t *gl : glyphs)
+            {
+                g.DrawString(gl, -1, &fIcons,
+                             RectF(qx - stp / 2, (REAL)g_h * 0.930f, stp, g_h * 0.026f),
+                             &cfI, &br);
+                qx += stp;
+            }
         }
     }
 }
@@ -498,15 +532,19 @@ static void paintPin(Graphics &g)
 
         // имя под аватаром: верх глифов ~48.2% высоты
         {
-            const REAL nameEm = (REAL)g_h * 0.038f;
-            Font fName(&ff, nameEm, FontStyleRegular, UnitPixel);
-            StringFormat cfN;
-            cfN.SetAlignment(StringAlignmentCenter);
-            cfN.SetLineAlignment(StringAlignmentNear);
-            SolidBrush white(Color(255, 255, 255, 255));
-            g.DrawString(g_user.c_str(), -1, &fName,
-                         RectF(0, (REAL)g_h * 0.469f, (REAL)g_w, nameEm * 1.3f),
-                         &cfN, &white);
+            const float nameEm = (float)g_h * 0.038f;
+            if (!dwText(g_user, 0.0f, (float)g_h * 0.469f, (float)g_w, nameEm * 1.3f,
+                        nameEm, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 255))
+            {
+                Font fName(&ff, (REAL)nameEm, FontStyleRegular, UnitPixel);
+                StringFormat cfN;
+                cfN.SetAlignment(StringAlignmentCenter);
+                cfN.SetLineAlignment(StringAlignmentNear);
+                SolidBrush white(Color(255, 255, 255, 255));
+                g.DrawString(g_user.c_str(), -1, &fName,
+                             RectF(0, (REAL)g_h * 0.469f, (REAL)g_w, nameEm * 1.3f),
+                             &cfN, &white);
+            }
         }
 
         // поле PIN: 31% ширины, 7.2% высоты, сверху ~55.4%
@@ -530,10 +568,15 @@ static void paintPin(Graphics &g)
 
         if (g_typed.empty() && !g_error)
         {
-            Font fPh(&ff, (REAL)(g_h * 0.032f), FontStyleRegular, UnitPixel);
-            drawLeft(g, L"PIN", fPh,
-                     PointF(cx - boxW / 2 + (REAL)g_w * 0.016f, boxY + boxH * 0.20f),
-                     Color(170, 255, 255, 255));
+            const float phEm = (float)g_h * 0.032f;
+            const float phX = cx - boxW / 2 + (REAL)g_w * 0.016f;
+            const float phY = boxY + boxH * 0.20f;
+            if (!dwText(L"PIN", phX, phY, boxW * 0.5f, phEm * 1.4f,
+                        phEm, 400, dw::Text, dw::Left, dw::Top, 255, 255, 255, 170))
+            {
+                Font fPh(&ff, (REAL)phEm, FontStyleRegular, UnitPixel);
+                drawLeft(g, L"PIN", fPh, PointF(phX, phY), Color(170, 255, 255, 255));
+            }
         }
         else
         {
@@ -551,53 +594,79 @@ static void paintPin(Graphics &g)
             }
 
             // стрелка «войти» внутри поля, справа — как в Win11 при вводе
-            FontFamily &fi = familyIcons();
-            Font fArrow(&fi, boxH * 0.44f, FontStyleRegular, UnitPixel);
-            StringFormat ca;
-            ca.SetAlignment(StringAlignmentCenter);
-            ca.SetLineAlignment(StringAlignmentCenter);
-            SolidBrush ab(Color(235, 255, 255, 255));
-            g.DrawString(L"\uE72A", -1, &fArrow,
-                         RectF(cx + boxW / 2 - boxH * 0.9f, boxY, boxH * 0.9f, boxH),
-                         &ca, &ab);
+            if (!dwText(L"\uE72A", cx + boxW / 2 - boxH * 0.9f, boxY, boxH * 0.9f, boxH,
+                        boxH * 0.44f, 400, dw::Icon, dw::Center, dw::Middle,
+                        255, 255, 255, 235))
+            {
+                FontFamily &fi = familyIcons();
+                Font fArrow(&fi, boxH * 0.44f, FontStyleRegular, UnitPixel);
+                StringFormat ca;
+                ca.SetAlignment(StringAlignmentCenter);
+                ca.SetLineAlignment(StringAlignmentCenter);
+                SolidBrush ab(Color(235, 255, 255, 255));
+                g.DrawString(L"\uE72A", -1, &fArrow,
+                             RectF(cx + boxW / 2 - boxH * 0.9f, boxY, boxH * 0.9f, boxH),
+                             &ca, &ab);
+            }
         }
 
         // ссылки под полем: «Забыли PIN-код?» ~64.7%, «Параметры входа» ~71.5%
-        Font fSmall(&ff, (REAL)(g_h * 0.022f), FontStyleRegular, UnitPixel);
+        const float emSmall = (float)g_h * 0.022f;
+        Font fSmall(&ff, (REAL)emSmall, FontStyleRegular, UnitPixel);
         REAL ly = (REAL)g_h * 0.622f;
         if (g_error)
         {
-            drawCentered(g, L"Введён неверный PIN-код. Повторите попытку.", fSmall,
-                         RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
-                         Color(255, 255, 176, 176));
+            if (!dwText(L"Введён неверный PIN-код. Повторите попытку.", 0, (float)ly,
+                        (float)g_w, (float)g_h * 0.05f, emSmall, 400, dw::Text,
+                        dw::Center, dw::Top, 255, 176, 176, 255))
+                drawCentered(g, L"Введён неверный PIN-код. Повторите попытку.", fSmall,
+                             RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
+                             Color(255, 255, 176, 176));
             ly += (REAL)g_h * 0.050f;
         }
-        drawCentered(g, L"Забыли PIN-код?", fSmall,
-                     RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
-                     Color(220, 255, 255, 255));
+        if (!dwText(L"Забыли PIN-код?", 0, (float)ly, (float)g_w, (float)g_h * 0.05f,
+                    emSmall, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 220))
+            drawCentered(g, L"Забыли PIN-код?", fSmall,
+                         RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
+                         Color(220, 255, 255, 255));
         ly += (REAL)g_h * 0.066f;
-        drawCentered(g, L"Параметры входа", fSmall,
-                     RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
-                     Color(220, 255, 255, 255));
+        if (!dwText(L"Параметры входа", 0, (float)ly, (float)g_w, (float)g_h * 0.05f,
+                    emSmall, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 220))
+            drawCentered(g, L"Параметры входа", fSmall,
+                         RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
+                         Color(220, 255, 255, 255));
     }
 
     // нижний правый угол: сеть, спец. возможности, питание
     {
-        FontFamily &fi = familyIcons();
-        Font fIcons(&fi, (REAL)(g_h * 0.022f), FontStyleRegular, UnitPixel);
         const wchar_t *glyphs[] = { L"\uE701", L"\uE776", L"\uE7E8" };
-        const REAL step = (REAL)g_w * 0.041f;
-        REAL px = (REAL)g_w * 0.872f;
-        StringFormat cf;
-        cf.SetAlignment(StringAlignmentCenter);
-        cf.SetLineAlignment(StringAlignmentCenter);
-        SolidBrush br(Color(230, 255, 255, 255));
+        const float step = (float)g_w * 0.041f;
+        float px = (float)g_w * 0.872f;
+        const float iconEm = (float)g_h * 0.022f;
+        bool drew = true;
         for (const wchar_t *gl : glyphs)
         {
-            g.DrawString(gl, -1, &fIcons,
-                         RectF(px - step / 2, (REAL)g_h * 0.929f, step, g_h * 0.030f),
-                         &cf, &br);
+            drew = dwText(gl, px - step / 2, (float)g_h * 0.929f, step, (float)g_h * 0.030f,
+                          iconEm, 400, dw::Icon, dw::Center, dw::Middle, 255, 255, 255, 230) && drew;
             px += step;
+        }
+        if (!drew)
+        {
+            FontFamily &fi = familyIcons();
+            Font fIcons(&fi, (REAL)iconEm, FontStyleRegular, UnitPixel);
+            const REAL stp = (REAL)step;
+            REAL qx = (REAL)g_w * 0.872f;
+            StringFormat cf;
+            cf.SetAlignment(StringAlignmentCenter);
+            cf.SetLineAlignment(StringAlignmentCenter);
+            SolidBrush br(Color(230, 255, 255, 255));
+            for (const wchar_t *gl : glyphs)
+            {
+                g.DrawString(gl, -1, &fIcons,
+                             RectF(qx - stp / 2, (REAL)g_h * 0.929f, stp, g_h * 0.030f),
+                             &cf, &br);
+                qx += stp;
+            }
         }
     }
 }
@@ -614,6 +683,7 @@ static void paint()
     HDC mem = CreateCompatibleDC(hdc);
     HBITMAP bmp = CreateCompatibleBitmap(hdc, g_w, g_h);
     HGDIOBJ old = SelectObject(mem, bmp);
+    g_hdc = mem;
 
     {
         Graphics g(mem);
@@ -658,7 +728,12 @@ static void paint()
                     Graphics gl(&layer);
                     gl.SetSmoothingMode(SmoothingModeAntiAlias);
                     gl.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+                    // слой рисуется в отдельный Bitmap, HDC кадра тут недоступен —
+                    // на время перехода текст идёт запасным путём GDI+
+                    HDC saved = g_hdc;
+                    g_hdc = nullptr;
                     paintPin(gl);
+                    g_hdc = saved;
                 }
                 g.DrawImage(&layer, Rect(0, 0, g_w, g_h), 0, 0, g_w, g_h,
                             UnitPixel, &ia2);
@@ -677,6 +752,7 @@ static void paint()
     }
 
     BitBlt(hdc, 0, 0, g_w, g_h, mem, 0, 0, SRCCOPY);
+    g_hdc = nullptr;
     if (!g_shotPath.empty())
     {
         saveShot(bmp);
@@ -935,6 +1011,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
     GdiplusStartupInput gsi;
     if (GdiplusStartup(&g_gdiToken, &gsi, nullptr) != Ok)
         return 1;
+
+    // DirectWrite — основной путь для текста (часы, дата, иконки).
+    // Если он недоступен, каждый вызов dwText() вернёт false и сработает GDI+.
+    const bool dwOk = dw::init();
+    (void)dwOk;
 
     g_offX = GetSystemMetrics(SM_XVIRTUALSCREEN);
     g_offY = GetSystemMetrics(SM_YVIRTUALSCREEN);
