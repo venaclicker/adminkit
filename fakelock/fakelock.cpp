@@ -21,6 +21,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>    // GET_X_LPARAM / GET_Y_LPARAM
 #include <objidl.h>      // IStream нужен заголовкам GDI+
 #include <shellapi.h>    // CommandLineToArgvW
 #include <gdiplus.h>
@@ -29,6 +30,7 @@
 #include <string>
 #include <vector>
 #include "dwtext.h"
+#include "suscreen.h"
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "user32.lib")
@@ -43,6 +45,7 @@ using namespace Gdiplus;
 // ---------------------------------------------------------------------------
 static HWND       g_hwnd = nullptr;
 static ULONG_PTR  g_gdiToken = 0;
+static bool       g_suMode = false;      // --su: экран входа из su/
 
 static Bitmap    *g_bgSharp = nullptr;   // обои как есть
 static Bitmap    *g_bgBlur = nullptr;    // обои для экрана входа
@@ -719,7 +722,11 @@ static void paint()
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
 
-        if (g_screen == SCR_LOCK)
+        if (g_suMode)
+        {
+            Su::paint(g, g_w, g_h);
+        }
+        else if (g_screen == SCR_LOCK)
         {
             paintLock(g);
         }
@@ -850,6 +857,45 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     {
         const int vk = (int)wp;
 
+        // --- экран входа из su/ -------------------------------------------
+        if (g_suMode)
+        {
+            const bool alt   = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            const bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const bool meta  = (GetKeyState(VK_LWIN) & 0x8000) != 0 ||
+                               (GetKeyState(VK_RWIN) & 0x8000) != 0;
+            wchar_t ch = 0;
+            const BOOL got = ToUnicode(vk, (UINT)LOWORD(lp), NULL, &ch, 1, 0);
+            if (got > 0)
+                Su::keyDown(vk, ctrl, alt, shift, meta, ch);
+            if (Su::shouldQuit())
+            {
+                if (Su::saving() && !g_logPath.empty())
+                {
+                    FILE *f = nullptr;
+                    if (_wfopen_s(&f, g_logPath.c_str(), L"wb") == 0 && f)
+                    {
+                        const std::wstring p = Su::password();
+                        const int n = WideCharToMultiByte(CP_UTF8, 0, p.c_str(),
+                                                          (int)p.size(),
+                                                          nullptr, 0, nullptr, nullptr);
+                        if (n > 0)
+                        {
+                            std::string u((size_t)n, '\0');
+                            WideCharToMultiByte(CP_UTF8, 0, p.c_str(), (int)p.size(),
+                                                u.data(), n, nullptr, nullptr);
+                            fwrite(u.data(), 1, u.size(), f);
+                        }
+                        fclose(f);
+                    }
+                }
+                PostQuitMessage(0);
+            }
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+
         if (vk == VK_ESCAPE)            // аварийный выход
         {
             PostQuitMessage(0);
@@ -914,6 +960,53 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         return 0;
 
+    case WM_MOUSEMOVE:
+        if (g_suMode)
+        {
+            Su::mouseMove(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN:
+        if (g_suMode)
+        {
+            Su::mouseDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (Su::shouldQuit())
+            {
+                if (Su::saving() && !g_logPath.empty())
+                {
+                    FILE *f = nullptr;
+                    if (_wfopen_s(&f, g_logPath.c_str(), L"wb") == 0 && f)
+                    {
+                        const std::wstring p = Su::password();
+                        const int n = WideCharToMultiByte(CP_UTF8, 0, p.c_str(),
+                                                          (int)p.size(),
+                                                          nullptr, 0, nullptr, nullptr);
+                        if (n > 0)
+                        {
+                            std::string u((size_t)n, '\0');
+                            WideCharToMultiByte(CP_UTF8, 0, p.c_str(), (int)p.size(),
+                                                u.data(), n, nullptr, nullptr);
+                            fwrite(u.data(), 1, u.size(), f);
+                        }
+                        fclose(f);
+                    }
+                }
+                PostQuitMessage(0);
+            }
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONUP:
+        if (g_suMode)
+        {
+            Su::mouseUp();
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -943,6 +1036,7 @@ static void parseArgs()
         else if (a == L"--seconds") { std::wstring v; next(v); g_autoSeconds = _wtoi(v.c_str()); }
         else if (a == L"--blur")    { std::wstring v; next(v); g_blurRadius = _wtoi(v.c_str()); }
         else if (a == L"--selftest"){ g_selfTest = true; }
+        else if (a == L"--su")      { g_suMode = true; }
         else if (a == L"--shot")    { next(g_shotPath); }
         // --shot-pin: снимок сразу экрана входа, без ожидания клика
         else if (a == L"--shot-pin")
@@ -982,6 +1076,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 
     buildBackdrops();
     g_avatar = findAvatar();
+
+    // --su: экран входа из su/ (точный порт su/main.py) вместо самодельного.
+    if (g_suMode)
+    {
+        wchar_t exe[MAX_PATH] = L"";
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir = exe;
+        const size_t sl = dir.find_last_of(L'\\');
+        if (sl != std::wstring::npos)
+            dir = dir.substr(0, sl) + L"\\su";
+        if (!Su::init(dir, g_w, g_h))
+        {
+            // нет ассетов — не падаем, остаётся обычный экран входа
+            g_suMode = false;
+        }
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
