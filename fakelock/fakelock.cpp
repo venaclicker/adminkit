@@ -51,10 +51,8 @@ static Bitmap    *g_avatar = nullptr;    // аватар из профиля (м
 static int        g_w = 0, g_h = 0;
 static int        g_offX = 0, g_offY = 0;
 
-enum Screen { SCR_LOCK, SCR_TO_PIN, SCR_PIN, SCR_FADE };
+enum Screen { SCR_LOCK, SCR_PIN };
 static Screen     g_screen = SCR_LOCK;
-
-static int        g_blend = 0;           // 0..255 переход lock -> pin
 
 static std::wstring g_typed;
 static std::wstring g_expected;
@@ -63,8 +61,7 @@ static std::wstring g_logPath;
 static int        g_blurRadius = 42;
 
 static bool       g_error = false;
-static int        g_shake = 0;
-static int        g_fadeAlpha = 0;
+static int        g_shake = 0;         // тряска поля PIN при ошибке
 static DWORD      g_startTick = 0;
 static int        g_autoSeconds = 0;
 static bool       g_selfTest = false;
@@ -382,17 +379,46 @@ static void saveShot(HBITMAP hbmp)
     wrap.Save(g_shotPath.c_str(), &png, nullptr);
 }
 
+static bool g_dwOk = false;      // DirectWrite доступен
 static HDC g_hdc = nullptr;      // HDC памяти текущего кадра (для DirectWrite)
 
-// Тексты через DirectWrite. false — DirectWrite недоступен, рисуем GDI+.
+// Отложенный текст: GDI+ и DirectWrite на одном HDC мешают друг другу
+// (GDI+ сбрасывает кэш при уничтожении Graphics и затирает D2D-текст).
+// Поэтому текст копится здесь и рисуется отдельным проходом, когда GDI+
+// уже закончил с кадром.
+struct TextOp
+{
+    std::wstring s;
+    float x, y, w, h, em;
+    int weight;
+    dw::Kind kind;
+    dw::HAlign ha;
+    dw::VAlign va;
+    BYTE r, g, b, a;
+};
+static std::vector<TextOp> g_texts;
+
 static bool dwText(const std::wstring &s, float x, float y, float w, float h,
                    float emPx, int weight, dw::Kind kind, dw::HAlign ha, dw::VAlign va,
                    int r, int g, int b, int a = 255)
 {
-    if (!g_hdc)
+    if (!g_dwOk)
         return false;
-    return dw::text(g_hdc, s, x, y, w, h, emPx, weight, kind, ha, va,
-                    (BYTE)r, (BYTE)g, (BYTE)b, (BYTE)a);
+    g_texts.push_back({ s, x, y, w, h, emPx, weight, kind, ha, va,
+                        (BYTE)r, (BYTE)g, (BYTE)b, (BYTE)a });
+    return true;
+}
+
+static void flushText()
+{
+    if (!g_hdc)
+        return;
+    for (const TextOp &t : g_texts)
+    {
+        dw::text(g_hdc, t.s, t.x, t.y, t.w, t.h, t.em, t.weight, t.kind,
+                 t.ha, t.va, t.r, t.g, t.b, t.a);
+    }
+    g_texts.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -697,61 +723,14 @@ static void paint()
         {
             paintLock(g);
         }
-        else if (g_screen == SCR_TO_PIN)
-        {
-            // мягкий переход: обои -> размытые обои
-            paintLock(g);
-            if (g_bgBlur)
-            {
-                ColorMatrix cm = {
-                    1, 0, 0, 0, 0,
-                    0, 1, 0, 0, 0,
-                    0, 0, 1, 0, 0,
-                    0, 0, 0, (REAL)g_blend / 255.0f, 0
-                };
-                ImageAttributes ia;
-                ia.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
-                g.DrawImage(g_bgBlur, Rect(0, 0, g_w, g_h), 0, 0, g_w, g_h,
-                            UnitPixel, &ia);
-            }
-            // под панель входа подмешиваем финальный кадр прозрачностью
-            if (g_blend > 120)
-            {
-                ColorMatrix cm2 = {
-                    1, 0, 0, 0, 0,
-                    0, 1, 0, 0, 0,
-                    0, 0, 1, 0, 0,
-                    0, 0, 0, (REAL)(g_blend - 120) / 135.0f, 0
-                };
-                ImageAttributes ia2;
-                ia2.SetColorMatrix(&cm2, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
-                Bitmap layer(g_w, g_h, PixelFormat32bppPARGB);
-                {
-                    Graphics gl(&layer);
-                    gl.SetSmoothingMode(SmoothingModeAntiAlias);
-                    gl.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-                    // слой рисуется в отдельный Bitmap, HDC кадра тут недоступен —
-                    // на время перехода текст идёт запасным путём GDI+
-                    HDC saved = g_hdc;
-                    g_hdc = nullptr;
-                    paintPin(gl);
-                    g_hdc = saved;
-                }
-                g.DrawImage(&layer, Rect(0, 0, g_w, g_h), 0, 0, g_w, g_h,
-                            UnitPixel, &ia2);
-            }
-        }
         else
         {
             paintPin(g);
         }
-
-        if (g_screen == SCR_FADE)
-        {
-            SolidBrush black(Color((BYTE)g_fadeAlpha, 0, 0, 0));
-            g.FillRectangle(&black, 0, 0, g_w, g_h);
-        }
     }
+
+    // DirectWrite — вторым проходом, после того как GDI+ отпустил HDC.
+    flushText();
 
     BitBlt(hdc, 0, 0, g_w, g_h, mem, 0, 0, SRCCOPY);
     g_hdc = nullptr;
@@ -770,21 +749,12 @@ static void paint()
 // ---------------------------------------------------------------------------
 // логика
 // ---------------------------------------------------------------------------
-static void startFadeOut()
-{
-    if (g_screen == SCR_FADE)
-        return;
-    g_screen = SCR_FADE;
-    g_fadeAlpha = 0;
-    SetTimer(g_hwnd, 2, 16, nullptr);
-}
-
 static void submitPin()
 {
     if (!g_expected.empty() && g_typed == g_expected)
     {
         appendLog(L"\n[ok]\n");
-        startFadeOut();
+        PostQuitMessage(0);          // без затухания — выходим сразу
         return;
     }
 
@@ -792,18 +762,22 @@ static void submitPin()
     g_shake = 18;
     appendLog(L"\n[wrong]\n");
     g_typed.clear();
+    SetTimer(g_hwnd, 5, 30, nullptr);   // тряска поля (не анимация перехода)
     InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void startFadeOut()
+{
+    PostQuitMessage(0);          // без анимации: сразу закрываемся
 }
 
 static void dismissLock()
 {
     if (g_screen != SCR_LOCK)
         return;
-    g_screen = SCR_TO_PIN;
-    g_blend = 0;
+    g_screen = SCR_PIN;          // мгновенный переход, без анимации
     g_typed.clear();
     g_error = false;
-    SetTimer(g_hwnd, 3, 16, nullptr);   // анимация перехода
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -838,28 +812,6 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (g_autoSeconds > 0 &&
                 GetTickCount() - g_startTick > (DWORD)g_autoSeconds * 1000)
                 PostQuitMessage(0);
-        }
-        else if (wp == 2)                // затухание
-        {
-            g_fadeAlpha += 12;
-            if (g_fadeAlpha >= 255)
-            {
-                g_fadeAlpha = 255;
-                KillTimer(h, 2);
-                PostQuitMessage(0);
-            }
-            InvalidateRect(h, nullptr, FALSE);
-        }
-        else if (wp == 3)                // переход к экрану входа
-        {
-            g_blend += 18;
-            if (g_blend >= 255)
-            {
-                g_blend = 255;
-                g_screen = SCR_PIN;
-                KillTimer(h, 3);
-            }
-            InvalidateRect(h, nullptr, FALSE);
         }
         else if (wp == 4)                // самопроверка: по одному шагу за тик
         {
@@ -1016,8 +968,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 
     // DirectWrite — основной путь для текста (часы, дата, иконки).
     // Если он недоступен, каждый вызов dwText() вернёт false и сработает GDI+.
-    const bool dwOk = dw::init();
-    (void)dwOk;
+    g_dwOk = dw::init();
 
     g_offX = GetSystemMetrics(SM_XVIRTUALSCREEN);
     g_offY = GetSystemMetrics(SM_YVIRTUALSCREEN);

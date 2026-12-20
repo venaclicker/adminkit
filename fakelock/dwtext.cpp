@@ -27,10 +27,11 @@ std::wstring resolveFamily(dw::Kind kind, int weight, int *outWeight)
             if (outWeight) *outWeight = 400;
             return g_familyCache[2];
         }
-        // Segoe MDL2 Assets — иконочный шрифт Win10/11
+        // Win11 использует Segoe Fluent Icons; MDL2 — запасной для Win10
         {
-            static bool haveMd = false;
             static bool checked = false;
+            static bool haveFluent = false;
+            static bool haveMd = false;
             if (!checked)
             {
                 checked = true;
@@ -39,10 +40,17 @@ std::wstring resolveFamily(dw::Kind kind, int weight, int *outWeight)
                 {
                     UINT32 idx = 0;
                     BOOL exists = FALSE;
+                    haveFluent = SUCCEEDED(col->FindFamilyName(L"Segoe Fluent Icons", &idx, &exists)) && exists;
+                    exists = FALSE;
                     haveMd = SUCCEEDED(col->FindFamilyName(L"Segoe MDL2 Assets", &idx, &exists)) && exists;
                 }
             }
-            g_familyCache[2] = haveMd ? L"Segoe MDL2 Assets" : L"Segoe UI Symbol";
+            if (haveFluent)
+                g_familyCache[2] = L"Segoe Fluent Icons";
+            else if (haveMd)
+                g_familyCache[2] = L"Segoe MDL2 Assets";
+            else
+                g_familyCache[2] = L"Segoe UI Symbol";
         }
         if (outWeight) *outWeight = 400;
         return g_familyCache[2];
@@ -115,7 +123,7 @@ bool ensureTarget(HDC hdc)
         D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
             D2D1_RENDER_TARGET_TYPE_DEFAULT,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            0.0f, 0.0f,
+            96.0f, 96.0f,          // ровно DIP=пиксель, без масштаба DPI монитора
             D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
             D2D1_FEATURE_LEVEL_DEFAULT);
         if (FAILED(g_d2d->CreateDCRenderTarget(&props, &g_rt)) || !g_rt)
