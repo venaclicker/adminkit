@@ -415,8 +415,9 @@ static void paintLock(Graphics &g)
                     date, 128, nullptr);
 
     // В Windows 11 часы по центру сверху (Win10 был слева внизу).
-    const float clockEm = (float)g_h * 0.128f;
-    const float clockY = (float)g_h * 0.142f;
+    // эталон 1280x720: глифы часов 15.0%..24.0% высоты, ширина 14.7%
+    const float clockEm = (float)g_h * 0.125f;
+    const float clockY = (float)g_h * 0.104f;
 
     bool ok = dwText(clock, 2.0f, clockY + 3.0f, (float)g_w, clockEm * 1.2f,
                      clockEm, 300, dw::Text, dw::Center, dw::Top, 0, 0, 0, 90);
@@ -435,8 +436,8 @@ static void paintLock(Graphics &g)
                      RectF(0, clockY, (REAL)g_w, clockEm * 1.2f), &cf, &white);
     }
 
-    const float dateEm = (float)g_h * 0.026f;
-    if (!dwText(date, 0.0f, (float)g_h * 0.320f, (float)g_w, dateEm * 1.5f,
+    const float dateEm = (float)g_h * 0.032f;
+    if (!dwText(date, 0.0f, (float)g_h * 0.271f, (float)g_w, dateEm * 1.5f,
                 dateEm, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 235))
     {
         StringFormat cf;
@@ -446,7 +447,7 @@ static void paintLock(Graphics &g)
         Font fDate(&ffDate, (REAL)dateEm, FontStyleRegular, UnitPixel);
         SolidBrush whiteDim(Color(235, 255, 255, 255));
         g.DrawString(date, -1, &fDate,
-                     RectF(0, (REAL)g_h * 0.320f, (REAL)g_w, dateEm * 1.5f),
+                     RectF(0, (REAL)g_h * 0.271f, (REAL)g_w, dateEm * 1.5f),
                      &cf, &whiteDim);
     }
 
@@ -492,9 +493,9 @@ static void paintPin(Graphics &g)
     g.DrawImage(g_bgBlur, 0, 0, g_w, g_h);
 
     const REAL cx = g_w / 2.0f;
-    // метрики сняты с настоящего экрана входа Win11 (эталон 515x388)
-    const REAL av = (REAL)g_h * 0.247f;      // диаметр аватара ~24.7% высоты (эталон)
-    const REAL top = (REAL)g_h * 0.204f;     // верх аватара ~20.4%
+    // метрики сняты с эталона 1280x720 (полный экран входа Win11)
+    const REAL av = (REAL)g_h * 0.176f;      // диаметр аватара 17.6% высоты (127px)
+    const REAL top = (REAL)g_h * 0.286f;     // верх аватара 28.6%
 
     // аватар
     {
@@ -530,10 +531,10 @@ static void paintPin(Graphics &g)
     {
         FontFamily &ff = familyRegular();
 
-        // имя под аватаром: верх глифов ~48.2% высоты
+        // имя под аватаром: верх глифов 48.5% высоты, высота 1.8%
         {
-            const float nameEm = (float)g_h * 0.038f;
-            if (!dwText(g_user, 0.0f, (float)g_h * 0.469f, (float)g_w, nameEm * 1.3f,
+            const float nameEm = (float)g_h * 0.019f;
+            if (!dwText(g_user, 0.0f, (float)g_h * 0.474f, (float)g_w, nameEm * 1.3f,
                         nameEm, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 255))
             {
                 Font fName(&ff, (REAL)nameEm, FontStyleRegular, UnitPixel);
@@ -542,17 +543,17 @@ static void paintPin(Graphics &g)
                 cfN.SetLineAlignment(StringAlignmentNear);
                 SolidBrush white(Color(255, 255, 255, 255));
                 g.DrawString(g_user.c_str(), -1, &fName,
-                             RectF(0, (REAL)g_h * 0.469f, (REAL)g_w, nameEm * 1.3f),
+                             RectF(0, (REAL)g_h * 0.474f, (REAL)g_w, nameEm * 1.3f),
                              &cfN, &white);
             }
         }
 
-        // поле PIN: 31% ширины, 7.2% высоты, сверху ~55.4%
-        const REAL boxW = g_w * 0.310f;
-        const REAL boxH = (REAL)g_h * 0.072f;
-        const REAL boxY = (REAL)g_h * 0.554f;
+        // поле PIN: 15.3% ширины, 2.9% высоты, сверху 53.6%
+        const REAL boxW = g_w * 0.153f;
+        const REAL boxH = (REAL)g_h * 0.029f;
+        const REAL boxY = (REAL)g_h * 0.532f;
         const REAL shakeX = g_shake > 0 ? (REAL)(sin(g_shake * 0.8) * 10.0) : 0.0f;
-        const REAL r = (REAL)g_h * 0.012f;
+        const REAL r = (REAL)g_h * 0.005f;
 
         GraphicsPath path;
         path.AddArc(cx - boxW / 2 + shakeX, boxY, r, r, 180, 90);
@@ -610,10 +611,11 @@ static void paintPin(Graphics &g)
             }
         }
 
-        // ссылки под полем: «Забыли PIN-код?» ~64.7%, «Параметры входа» ~71.5%
-        const float emSmall = (float)g_h * 0.022f;
+        // ссылки под полем: «Забыли PIN-код?» и «Параметры входа»
+        // эталон: верх строки 59.7%, следующая +5.4%
+        const float emSmall = (float)g_h * 0.0135f;
         Font fSmall(&ff, (REAL)emSmall, FontStyleRegular, UnitPixel);
-        REAL ly = (REAL)g_h * 0.622f;
+        REAL ly = (REAL)g_h * 0.594f;
         if (g_error)
         {
             if (!dwText(L"Введён неверный PIN-код. Повторите попытку.", 0, (float)ly,
@@ -629,7 +631,7 @@ static void paintPin(Graphics &g)
             drawCentered(g, L"Забыли PIN-код?", fSmall,
                          RectF(0, ly, (REAL)g_w, (REAL)g_h * 0.05f),
                          Color(220, 255, 255, 255));
-        ly += (REAL)g_h * 0.066f;
+        ly += (REAL)g_h * 0.054f;
         if (!dwText(L"Параметры входа", 0, (float)ly, (float)g_w, (float)g_h * 0.05f,
                     emSmall, 400, dw::Text, dw::Center, dw::Top, 255, 255, 255, 220))
             drawCentered(g, L"Параметры входа", fSmall,
@@ -640,13 +642,13 @@ static void paintPin(Graphics &g)
     // нижний правый угол: сеть, спец. возможности, питание
     {
         const wchar_t *glyphs[] = { L"\uE701", L"\uE776", L"\uE7E8" };
-        const float step = (float)g_w * 0.041f;
-        float px = (float)g_w * 0.872f;
-        const float iconEm = (float)g_h * 0.022f;
+        const float step = (float)g_w * 0.030f;
+        float px = (float)g_w * 0.900f;
+        const float iconEm = (float)g_h * 0.0165f;
         bool drew = true;
         for (const wchar_t *gl : glyphs)
         {
-            drew = dwText(gl, px - step / 2, (float)g_h * 0.929f, step, (float)g_h * 0.030f,
+            drew = dwText(gl, px - step / 2, (float)g_h * 0.940f, step, (float)g_h * 0.030f,
                           iconEm, 400, dw::Icon, dw::Center, dw::Middle, 255, 255, 255, 230) && drew;
             px += step;
         }
